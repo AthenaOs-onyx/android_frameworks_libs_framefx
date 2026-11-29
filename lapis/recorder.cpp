@@ -576,6 +576,7 @@ std::unordered_map<VkRenderPass, std::pair<VkDevice, VkRenderPass>> gResumes;
 
 std::mutex gLock;
 std::atomic<bool> gOn{false};
+std::atomic<bool> gActive{false};
 std::unordered_map<VkDevice, DeviceInfo> gDevices;
 ImageId gNextId = 1;
 std::unordered_map<VkImage, ImageId> gImageIds;
@@ -1421,8 +1422,13 @@ VKAPI_ATTR void UpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet
 void sampleSoon();
 
 VKAPI_ATTR VkResult BeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo* info) {
-    recordOf(cb).clear();
-    if (signalsOn()) sampleSoon();
+    Record& r = recordOf(cb);
+    r.clear();
+    if (!gActive.load(std::memory_order_relaxed)) {
+        r.ignored = true;
+    } else if (signalsOn()) {
+        sampleSoon();
+    }
     return gNext.BeginCommandBuffer(cb, info);
 }
 
@@ -1489,6 +1495,7 @@ bool chainFits(const VkRenderPassBeginInfo* info) {
 void beginPass(VkCommandBuffer cb, const VkRenderPassBeginInfo* info, bool v2,
                VkSubpassContents contents) {
     Record& r = recordOf(cb);
+    if (r.ignored) return;
     Step e;
     e.isPass = true;
     Pass& p = e.pass;
@@ -1795,6 +1802,10 @@ VKAPI_ATTR void CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo* inf
     tally(kRendering);
     alihUpload(cb);
     Record& r = recordOf(cb);
+    if (r.ignored) {
+        gNext.CmdBeginRendering(cb, info);
+        return;
+    }
     Step e;
     e.isPass = true;
     Pass& p = e.pass;
@@ -1838,9 +1849,11 @@ VKAPI_ATTR void CmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint point, V
     if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
         Record& r = recordOf(cb);
         r.graphics = pipeline;
-        std::lock_guard lock(gLock);
-        const auto found = gPipelines.find(pipeline);
-        r.pipeline = found == gPipelines.end() ? PipelineDesc() : found->second;
+        if (!r.ignored) {
+            std::lock_guard lock(gLock);
+            const auto found = gPipelines.find(pipeline);
+            r.pipeline = found == gPipelines.end() ? PipelineDesc() : found->second;
+        }
     }
     gNext.CmdBindPipeline(cb, point, pipeline);
 }
@@ -4252,6 +4265,8 @@ uint8_t flipsOf(const VkOffset3D* src, const VkOffset3D* dst) {
 }
 
 void noteOp(VkCommandBuffer cb, OpKind kind, VkImage src, VkImage dst, uint8_t flips = 0) {
+    Record& r = recordOf(cb);
+    if (r.ignored) return;
     Step e;
     e.op.kind = kind;
     e.op.flips = flips;
@@ -4260,7 +4275,7 @@ void noteOp(VkCommandBuffer cb, OpKind kind, VkImage src, VkImage dst, uint8_t f
         e.op.src = idOfImage(src);
         e.op.dst = idOfImage(dst);
     }
-    recordOf(cb).push(std::move(e));
+    r.push(std::move(e));
 }
 
 VKAPI_ATTR void CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout srcLayout, VkImage dst,
@@ -4312,19 +4327,22 @@ VKAPI_ATTR void CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLay
 VKAPI_ATTR void CmdClearDepthStencilImage(VkCommandBuffer cb, VkImage image, VkImageLayout layout,
                                           const VkClearDepthStencilValue* value, uint32_t count,
                                           const VkImageSubresourceRange* ranges) {
-    Step e;
-    e.op.kind = OpKind::kClear;
-    {
-        std::lock_guard lock(gLock);
-        e.op.dst = idOfImage(image);
+    Record& r = recordOf(cb);
+    if (!r.ignored) {
+        Step e;
+        e.op.kind = OpKind::kClear;
+        {
+            std::lock_guard lock(gLock);
+            e.op.dst = idOfImage(image);
+        }
+        e.op.depth = value->depth;
+        r.push(std::move(e));
     }
-    e.op.depth = value->depth;
-    recordOf(cb).push(std::move(e));
     gNext.CmdClearDepthStencilImage(cb, image, layout, value, count, ranges);
 }
 
 void noteBarrier(Record& r, VkImage image, VkImageLayout from, VkImageLayout to) {
-    if (from == to) return;
+    if (r.ignored || from == to) return;
     Step e;
     e.op.kind = OpKind::kLayout;
     {
@@ -4456,6 +4474,7 @@ void sampleSoon() {
 }
 
 void collect(VkQueue queue, const VkCommandBuffer* cbs, uint32_t count) {
+    if (!gActive.load(std::memory_order_relaxed)) return;
     std::lock_guard lock(gLock);
     if (signalsOn()) sampleWatched(nowNs());
     if (gCollected.size() > kMaxCollected) gCollected.clear();
@@ -5588,7 +5607,9 @@ bool recording() {
     static const bool on = [] {
         Engine& engine = Engine::get();
         engine.attach();
-        return engine.config().lapis.on() || survey::enabled() || alihOn();
+        gActive.store(engine.config().lapis.on() || survey::enabled() || alihOn(),
+                      std::memory_order_relaxed);
+        return true;
     }();
     return on;
 }
@@ -5939,6 +5960,7 @@ void onPresent(VkQueue, const VkPresentInfoKHR* info) {
     s.watch.refresh(Engine::get());
     const bool on = s.watch.config().lapis.on();
     const bool surveyed = survey::wantsFrame();
+    gActive.store(on || surveyed || alihOn(), std::memory_order_relaxed);
     if (!on) {
         // Pentas turned Lapis off while the game runs: nothing tapped, nothing learned.
         if (s.engaged) ALOGI("lapis %s: off", Engine::get().package().c_str());
@@ -5946,6 +5968,25 @@ void onPresent(VkQueue, const VkPresentInfoKHR* info) {
         s.engaged = false;
         s.tapped = VK_NULL_HANDLE;
         s.taps = Taps();
+        s.before.clear();
+        gSceneDepth.store(0, std::memory_order_relaxed);
+        gWatchedPass.store(0, std::memory_order_relaxed);
+        gWatchedShadow.store(0, std::memory_order_relaxed);
+        if (HudCapturing()) {
+            SetHudCapturing(false);
+            hud_probe::Disarm();
+            if (gHud.labeler != nullptr) gHud.labeler->reset();
+            gHud.skipping = false;
+        }
+        {
+            std::lock_guard lock(gLock);
+            if (gSplit.pass != VK_NULL_HANDLE) {
+                gSplit.pass = VK_NULL_HANDLE;
+                gSplit.resume = VK_NULL_HANDLE;
+            }
+            if (gKeep.pass != VK_NULL_HANDLE) gKeep.pass = VK_NULL_HANDLE;
+            if (gGlass.kind != 0) retireGlass();
+        }
         Engine::get().reportLapis(LapisStatus());
         if (!surveyed) return;
     }

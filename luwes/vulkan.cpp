@@ -1669,6 +1669,8 @@ void freeAnalysis(Device& d, Swapchain& sc) {
             sc.lumaFb[p][k] = VK_NULL_HANDLE;
             freeImage(d, sc.luma[p][k]);
         }
+        std::fill(std::begin(sc.pyramidSet[p]), std::end(sc.pyramidSet[p]), VK_NULL_HANDLE);
+        sc.outputSet[p] = VK_NULL_HANDLE;
         sc.motion[p].clear();
     }
     for (auto& level : sc.field) {
@@ -1997,6 +1999,7 @@ bool allocateAnalysis(Device& d, Swapchain& sc, bool generation, bool layer) {
         ok = makeImage(d, &sc.color[p], sc.format, w, h,
                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        if (!generation) continue;
         for (int k = 0; k < kLevels && ok; k++) {
             const uint32_t lw = levelWidth(sc, k);
             const uint32_t lh = levelHeight(sc, k);
@@ -2007,14 +2010,14 @@ bool allocateAnalysis(Device& d, Swapchain& sc, bool generation, bool layer) {
             }
         }
     }
-    for (int k = kFinest; k < kLevels && ok; k++) {
-        for (int j = 0; j < 2 && ok; j++) {
-            ok = makeImage(d, &sc.field[k][j], VK_FORMAT_R16G16B16A16_SFLOAT,
-                           levelWidth(sc, k) / 8, levelHeight(sc, k) / 8, vectors);
+    if (generation) {
+        for (int k = kFinest; k < kLevels && ok; k++) {
+            for (int j = 0; j < 2 && ok; j++) {
+                ok = makeImage(d, &sc.field[k][j], VK_FORMAT_R16G16B16A16_SFLOAT,
+                               levelWidth(sc, k) / 8, levelHeight(sc, k) / 8, vectors);
+            }
         }
-    }
-    ok = ok && makeImage(d, &sc.global, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, vectors);
-    {
+        ok = ok && makeImage(d, &sc.global, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, vectors);
         auto& v = sc.velocity;
         const uint32_t gw = levelWidth(sc, kFinest) / 8;
         const uint32_t gh = levelHeight(sc, kFinest) / 8;
@@ -2115,48 +2118,51 @@ bool allocateAnalysis(Device& d, Swapchain& sc, bool generation, bool layer) {
     const int top = kLevels - 1;
     for (int p = 0; p < 2; p++) {
         const int q = 1 - p;
-        for (int k = 0; k < kLevels; k++) {
-            sc.pyramidSet[p][k] = allocate(d.pyramidLayout);
-            const Binding source = k == 0 ? Binding{sc.color[p].view, read, d.linear}
-                                          : Binding{sc.luma[p][k - 1].view, read, d.linear};
-            bind(sc.pyramidSet[p][k], {source}, nullptr);
-        }
-        const auto motion = [&](MotionPass pass, int k, Binding parent, Binding input,
-                                Binding globalIn, Binding out) {
-            const VkDescriptorSet set = allocate(d.motionLayout);
-            bind(set,
-                 {Binding{sc.luma[p][k].view, read, d.nearest},
-                  Binding{sc.luma[q][k].view, read, d.nearest}, parent, input, globalIn,
-                  Binding{sc.velocity.raw.view, read, d.nearest}},
-                 &out);
-            sc.motion[p].push_back({set, pass, k});
-        };
-        // Coarsest level: search into A, median into B (its result), dominant vector from B.
-        motion(kSearch, top, field(top, 1), field(top, 1), global, field(top, 0));
-        motion(kMedian, top, field(top, 0), field(top, 0), global, field(top, 1));
-        motion(kGlobal, top, field(top, 0), field(top, 1), field(top, 0), global);
-        // Finer levels: candidates into A, propagate into B, refine twice, median into A (the
-        // level's result).
-        for (int k = top - 1; k >= kFinest; k--) {
-            const Binding parent = k + 1 == top ? field(top, 1) : field(k + 1, 0);
-            motion(kCandidates, k, parent, field(k, 1), global, field(k, 0));
-            motion(kPropagate, k, parent, field(k, 0), global, field(k, 1));
-            motion(kRefine, k, parent, field(k, 1), global, field(k, 0));
-            motion(kRefine, k, parent, field(k, 0), global, field(k, 1));
-            motion(kMedian, k, parent, field(k, 1), global, field(k, 0));
-        }
-        // The HUD layer's two bind when the layer is made.
         const Binding held = {sc.color[p].view, read, d.linear};
+        if (generation) {
+            for (int k = 0; k < kLevels; k++) {
+                sc.pyramidSet[p][k] = allocate(d.pyramidLayout);
+                const Binding source = k == 0 ? held
+                                              : Binding{sc.luma[p][k - 1].view, read, d.linear};
+                bind(sc.pyramidSet[p][k], {source}, nullptr);
+            }
+            const auto motion = [&](MotionPass pass, int k, Binding parent, Binding input,
+                                    Binding globalIn, Binding out) {
+                const VkDescriptorSet set = allocate(d.motionLayout);
+                bind(set,
+                     {Binding{sc.luma[p][k].view, read, d.nearest},
+                      Binding{sc.luma[q][k].view, read, d.nearest}, parent, input, globalIn,
+                      Binding{sc.velocity.raw.view, read, d.nearest}},
+                     &out);
+                sc.motion[p].push_back({set, pass, k});
+            };
+            // Coarsest level: search into A, median into B (its result), dominant vector from B.
+            motion(kSearch, top, field(top, 1), field(top, 1), global, field(top, 0));
+            motion(kMedian, top, field(top, 0), field(top, 0), global, field(top, 1));
+            motion(kGlobal, top, field(top, 0), field(top, 1), field(top, 0), global);
+            // Finer levels: candidates into A, propagate into B, refine twice, median into A (the
+            // level's result).
+            for (int k = top - 1; k >= kFinest; k--) {
+                const Binding parent = k + 1 == top ? field(top, 1) : field(k + 1, 0);
+                motion(kCandidates, k, parent, field(k, 1), global, field(k, 0));
+                motion(kPropagate, k, parent, field(k, 0), global, field(k, 1));
+                motion(kRefine, k, parent, field(k, 1), global, field(k, 0));
+                motion(kRefine, k, parent, field(k, 0), global, field(k, 1));
+                motion(kMedian, k, parent, field(k, 1), global, field(k, 0));
+            }
+        }
+        // The HUD layer's two bind when the layer is made. Without generation, current and
+        // previous both bind the held frame so output.frag's diff check exits before warping.
+        const Binding previous = generation ? Binding{sc.color[q].view, read, d.linear} : held;
+        const Binding phase =
+                generation ? Binding{sc.velocity.phase.view, general, d.linear} : held;
         sc.outputSet[p] = allocate(d.outputLayout);
-        bind(sc.outputSet[p],
-             {held, Binding{sc.color[q].view, read, d.linear},
-              Binding{sc.velocity.phase.view, general, d.linear}, held, held},
-             nullptr);
+        bind(sc.outputSet[p], {held, previous, phase, held, held}, nullptr);
     }
-    for (VkDescriptorSet& set : sc.velocity.sets) set = allocate(d.temporalLayout);
-    for (VkDescriptorSet& set : sc.velocity.denseSets) set = allocate(d.denseLayout);
-    sc.velocity.splatSet = allocate(d.splatLayout);
-    {
+    if (generation) {
+        for (VkDescriptorSet& set : sc.velocity.sets) set = allocate(d.temporalLayout);
+        for (VkDescriptorSet& set : sc.velocity.denseSets) set = allocate(d.denseLayout);
+        sc.velocity.splatSet = allocate(d.splatLayout);
         const Binding keys = {sc.velocity.splat.view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE};
         const Binding phase = {sc.velocity.phase.view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE};
         bind(sc.velocity.splatSet,
@@ -2261,7 +2267,7 @@ bool allocateAnalysis(Device& d, Swapchain& sc, bool generation, bool layer) {
             bind(sc.afme.upReal[p],
                  {Binding{sc.afme.sharp[p].view, read, d.nearest}, hud, mask, hud, mask}, nullptr);
             if (sc.outputSet[p] != VK_NULL_HANDLE) bind(sc.outputSet[p], {hud, mask}, nullptr, 3);
-            if (sc.outputSet[p] != VK_NULL_HANDLE) {
+            if (generation && sc.outputSet[p] != VK_NULL_HANDLE) {
                 sc.afme.scenePyramid[p] = allocate(d.pyramidLayout);
                 bind(sc.afme.scenePyramid[p], {Binding{sc.afme.sharp[p].view, read, d.linear}},
                      nullptr);
@@ -2328,6 +2334,7 @@ void imageBarrier(const Fns& vk, VkCommandBuffer cb, VkImage image, VkImageLayou
                   VkImageLayout to, VkPipelineStageFlags srcStage, VkAccessFlags srcAccess,
                   VkPipelineStageFlags dstStage, VkAccessFlags dstAccess,
                   VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT) {
+    if (image == VK_NULL_HANDLE) return;
     VkImageMemoryBarrier b = {};
     b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     b.srcAccessMask = srcAccess;
@@ -4335,40 +4342,47 @@ void recordAnalysis(Device& d, Swapchain& sc, VkCommandBuffer cb, uint32_t appIn
         capture->timedScene = 0;
     }
     if (!sc.primed) {
-        for (int k = kFinest; k < kLevels; k++) {
-            for (Image& image : sc.field[k]) {
-                imageBarrier(vk, cb, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
+        if (generation) {
+            for (int k = kFinest; k < kLevels; k++) {
+                for (Image& image : sc.field[k]) {
+                    imageBarrier(vk, cb, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                                 VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+                }
+            }
+            imageBarrier(vk, cb, sc.global.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+            // The splat keys and the phase field live in GENERAL; the output binds the latter
+            // early.
+            for (const Image* image : {&sc.velocity.splat, &sc.velocity.phase}) {
+                imageBarrier(vk, cb, image->image, VK_IMAGE_LAYOUT_UNDEFINED,
                              VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
             }
+            // The search and the output pass bind these before either was drawn.
+            imageBarrier(vk, cb, sc.velocity.dense.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+            imageBarrier(vk, cb, sc.velocity.raw.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
         }
-        imageBarrier(vk, cb, sc.global.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                     VK_ACCESS_SHADER_WRITE_BIT);
-        // The splat keys and the phase field live in GENERAL; the output binds the latter early.
-        for (const Image* image : {&sc.velocity.splat, &sc.velocity.phase}) {
-            imageBarrier(vk, cb, image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_SHADER_WRITE_BIT);
-        }
-        // The search and the output pass bind these before either was drawn.
-        imageBarrier(vk, cb, sc.velocity.dense.image, VK_IMAGE_LAYOUT_UNDEFINED,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        imageBarrier(vk, cb, sc.velocity.raw.image, VK_IMAGE_LAYOUT_UNDEFINED,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
         // The output pass binds the previous frame too, before one was ever held.
         imageBarrier(vk, cb, sc.color[1 - cur].image, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        // hud.frag binds the matte before, unread until a layer ran.
-        for (const Image& image : sc.afme.matte) {
-            if (image.image == VK_NULL_HANDLE) continue;
-            imageBarrier(vk, cb, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
-                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        // hud.frag and output.frag bind the layer images before a layer ran.
+        for (const auto* pair : {&sc.afme.hud, &sc.afme.mask, &sc.afme.matte}) {
+            for (const Image& image : *pair) {
+                if (image.image == VK_NULL_HANDLE) continue;
+                imageBarrier(vk, cb, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+            }
         }
         sc.primed = true;
     }

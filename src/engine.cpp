@@ -276,6 +276,13 @@ void Engine::publish(const uint8_t* snapshot) {
               kelir_.appliedRevision());
     }
     next.kelir = kelir_.plan();
+    const bool kelirNeeds3d = !next.kelir->empty() &&
+            (!next.lapis.wholeScreen || next.kelir->sceneCount > 0);
+    const bool upscaleNeeds3d = next.upscale.on() &&
+            (next.upscale.written || (!next.kelir->empty() && !next.lapis.wholeScreen));
+    const bool lapisNeeded = next.luwes.on() || upscaleNeeds3d || kelirNeeds3d ||
+            next.lapis.hideHud || next.lapis.textTap;
+    if (!lapisNeeded) next.lapis.mode = LapisMode::kOff;
     const uint32_t videoRejected = videoKelir_.rejectedRevision();
     if (videoKelir_.update(sections.videoKelir, sections.videoKelirLength)) {
         ALOGV("%s: video kelir revision %u", package_.c_str(), videoKelir_.appliedRevision());
