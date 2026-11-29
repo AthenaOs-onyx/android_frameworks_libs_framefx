@@ -70,6 +70,9 @@ public:
     Config config() const;
     // The memory shared with org.yasvara.alih: read-write maps of framefx/alih.h's regions.
     bool openAlih(uint8_t** ring, uint8_t** table);
+    // Hands the ring of this process's sound calls (framefx/sounds, a sealed memfd) to the broker
+    // for Hentak; false when the broker takes none from this process.
+    bool shareSounds(int fd);
 
     // Whether any feature is on: the one check an idle present makes.
     bool active() const { return active_.load(std::memory_order_relaxed); }

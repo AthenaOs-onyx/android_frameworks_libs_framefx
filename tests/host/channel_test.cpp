@@ -254,10 +254,29 @@ TEST(Lapis, DecodesWholeScreen) {
     EXPECT_NE(s, under);
 }
 
+TEST(Lapis, DecodesSoundTap) {
+    const uint8_t sounds[] = {1, 1, kLapisSoundTap, 0};
+    LapisSettings s;
+    ASSERT_TRUE(DecodeLapis(sounds, sizeof(sounds), &s));
+    EXPECT_TRUE(s.soundTap);
+    EXPECT_FALSE(s.textTap);
+    LapisSettings plain;
+    ASSERT_TRUE(DecodeLapis(std::array<uint8_t, 4>{1, 1, 0, 0}.data(), 4, &plain));
+    EXPECT_FALSE(plain.soundTap);
+    EXPECT_NE(s, plain);
+    EXPECT_FALSE(s.soundPatch);
+    LapisSettings patch;
+    ASSERT_TRUE(DecodeLapis(std::array<uint8_t, 4>{1, 1, kLapisSoundTap | kLapisSoundPatch, 0}.data(), 4, &patch));
+    EXPECT_TRUE(patch.soundPatch);
+    LapisSettings alone;
+    ASSERT_TRUE(DecodeLapis(std::array<uint8_t, 4>{1, 1, kLapisSoundPatch, 0}.data(), 4, &alone));
+    EXPECT_FALSE(alone.soundPatch) << "patching only goes with the tap";
+}
+
 TEST(Lapis, RejectsAnythingElse) {
     for (const std::vector<uint8_t>& d :
          std::vector<std::vector<uint8_t>>{{1, 1, 0}, {1, 1, 0, 0, 0}, {2, 1, 0, 0}, {1, 2, 0, 0},
-                                           {1, 1, 8, 0}, {1, 1, 0x80, 0}}) {
+                                           {1, 1, 0x20, 0}, {1, 1, 0x80, 0}}) {
         LapisSettings s;
         EXPECT_FALSE(DecodeLapis(d.data(), d.size(), &s));
         EXPECT_EQ(LapisMode::kAuto, s.mode);

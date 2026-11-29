@@ -59,6 +59,11 @@ enum BrokerCode : uint32_t {
     // IBinder token, held until the process goes -> i32 status, then on 0: ring fd, table fd, both
     // read-write; layouts in framefx/alih.h. For an armed game whose Lapis section taps text.
     kAlihOpen = 5,
+    // 6 is Alih's own.
+    // IBinder token, held until the process goes, the fd of framefx/sounds's ring (ashmem, or a
+    // memfd sealed at its size) -> i32 status. For an armed game whose Lapis section taps its sound calls: the broker keeps
+    // it for Hentak, which maps it read-only.
+    kSoundsAttach = 7,
 };
 
 // A zero-length file per armed uid. The loaders test it once per process, before anything else.
@@ -126,12 +131,16 @@ inline constexpr int kMinVideoHz = 48;
 // Lapis section v1, 4 bytes; none means auto:
 //   0 u8 major (1)  1 u8 mode  2 u8 flags: bit0 hide the HUD (photo mode), bit1 tap the game's
 //   text for org.yasvara.alih, read once at process start and arming the game, bit2 Kelir grades
-//   the whole screen at the last stage instead of the game's 3D under its HUD  3 u8 0
+//   the whole screen at the last stage instead of the game's 3D under its HUD, bit3 record the
+//   game's own sound calls for Hentak (framefx/sounds), bit4 and patch the game's code for it
+//   where no call can be reached otherwise (with bit3)  3 u8 0
 inline constexpr size_t kLapisSectionSize = 4;
 inline constexpr uint8_t kLapisMajor = 1;
 inline constexpr uint8_t kLapisHideHud = 1u << 0;
 inline constexpr uint8_t kLapisTextTap = 1u << 1;
 inline constexpr uint8_t kLapisWholeScreen = 1u << 2;
+inline constexpr uint8_t kLapisSoundTap = 1u << 3;
+inline constexpr uint8_t kLapisSoundPatch = 1u << 4;
 
 enum class LapisMode : uint8_t {
     kOff = 0,

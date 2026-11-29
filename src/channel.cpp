@@ -125,7 +125,7 @@ bool DecodeLuwes(const uint8_t* d, size_t length, LuwesSettings* out) {
 
 bool DecodeLapis(const uint8_t* d, size_t length, LapisSettings* out) {
     if (d == nullptr || length != kLapisSectionSize || d[0] != kLapisMajor ||
-        d[1] > static_cast<uint8_t>(LapisMode::kAuto) || (d[2] & ~(kLapisHideHud | kLapisTextTap | kLapisWholeScreen)) != 0 ||
+        d[1] > static_cast<uint8_t>(LapisMode::kAuto) || (d[2] & ~(kLapisHideHud | kLapisTextTap | kLapisWholeScreen | kLapisSoundTap | kLapisSoundPatch)) != 0 ||
         d[3] != 0) {
         return false;
     }
@@ -133,6 +133,8 @@ bool DecodeLapis(const uint8_t* d, size_t length, LapisSettings* out) {
     out->hideHud = (d[2] & kLapisHideHud) != 0;
     out->textTap = (d[2] & kLapisTextTap) != 0;
     out->wholeScreen = (d[2] & kLapisWholeScreen) != 0;
+    out->soundTap = (d[2] & kLapisSoundTap) != 0;
+    out->soundPatch = out->soundTap && (d[2] & kLapisSoundPatch) != 0;
     return true;
 }
 

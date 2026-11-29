@@ -68,11 +68,13 @@ struct LapisSettings {
     bool hideHud = false;  // photo mode: the game's 3D alone, where Lapis has it
     bool textTap = false;
     bool wholeScreen = false;  // Kelir on the finished frame, HUD included, never the scene layer
+    bool soundTap = false;
+    bool soundPatch = false;  // the sound tap may patch code: a stripped engine has no slot to swap
 
     bool on() const { return mode != LapisMode::kOff; }
     bool operator==(const LapisSettings& o) const {
         return mode == o.mode && hideHud == o.hideHud && textTap == o.textTap &&
-                wholeScreen == o.wholeScreen;
+                wholeScreen == o.wholeScreen && soundTap == o.soundTap && soundPatch == o.soundPatch;
     }
     bool operator!=(const LapisSettings& o) const { return !(*this == o); }
 };

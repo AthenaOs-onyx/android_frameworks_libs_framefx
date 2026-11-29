@@ -27,6 +27,13 @@
 #include <cstring>
 #include <thread>
 
+extern "C" void framefx_sounds_start(bool allow_patch);
+
+// framefx/sounds hands its ring over here, for Hentak.
+extern "C" bool framefx_sounds_share(int fd) {
+    return framefx::Engine::get().shareSounds(fd);
+}
+
 namespace framefx {
 namespace {
 
@@ -154,6 +161,21 @@ bool Engine::openAlih(uint8_t** ring, uint8_t** table) {
     return true;
 }
 
+bool Engine::shareSounds(int fd) {
+    using android::Parcel;
+    const android::sp<android::IBinder> broker =
+            android::defaultServiceManager()->checkService(android::String16(kServiceName));
+    if (broker == nullptr) return false;
+    // The broker watches it to learn this process is gone.
+    static const android::sp<android::BBinder> token = android::sp<android::BBinder>::make();
+    Parcel data;
+    Parcel reply;
+    data.writeInterfaceToken(android::String16(kInterface));
+    data.writeStrongBinder(token);
+    data.writeFileDescriptor(fd);
+    return broker->transact(kSoundsAttach, data, &reply) == android::OK && reply.readInt32() == 0;
+}
+
 bool Engine::adopt(int channelFd, int statusFd) {
     void* channel = mmap(nullptr, kChannelSize, PROT_READ, MAP_SHARED, channelFd, 0);
     void* page = mmap(nullptr, kStatusSize, PROT_READ | PROT_WRITE, MAP_SHARED, statusFd, 0);
@@ -207,8 +229,16 @@ void Engine::publish(const uint8_t* snapshot) {
         ALOGW("%s: malformed Lapis section; Lapis off", package_.c_str());
         next.lapis.mode = LapisMode::kOff;
     }
-    // Lapis's auto default feeds the other features; with none of them on, it records nothing.
-    if (sections.none()) next.lapis.mode = LapisMode::kOff;
+    // debug.framefx.sounds = 1: tap the game's sound calls without Hentak, for lab runs.
+    static const bool soundsProp = android::base::GetBoolProperty("debug.framefx.sounds", false);
+    if (next.lapis.soundTap || soundsProp) framefx_sounds_start(next.lapis.soundPatch);
+    // Lapis's auto default feeds the other features; with none of them on, it records nothing. A
+    // Lapis section there only to tap the sound calls asks nothing of the frames either.
+    const bool soundsOnly = next.lapis.soundTap && !next.lapis.hideHud && !next.lapis.textTap &&
+            !next.lapis.wholeScreen && sections.luwes == nullptr && sections.kelir == nullptr &&
+            sections.upscale == nullptr && sections.texture == nullptr &&
+            sections.videoKelir == nullptr && sections.video == nullptr;
+    if (sections.none() || soundsOnly) next.lapis.mode = LapisMode::kOff;
     if (sections.upscale != nullptr &&
         !DecodeUpscale(sections.upscale, sections.upscaleLength, &next.upscale)) {
         ALOGW("%s: malformed Upscale section; upscaling off", package_.c_str());

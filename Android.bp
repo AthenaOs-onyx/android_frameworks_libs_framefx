@@ -89,6 +89,25 @@ rust_ffi_static {
     edition: "2021",
 }
 
+// A game's own sound calls into its engine, recorded for Hentak (C ABI in sounds/rust/src/lib.rs).
+rust_ffi_static {
+    name: "libframefx_sounds_rs",
+    crate_name: "framefx_sounds",
+    host_supported: true,
+    srcs: ["sounds/rust/src/lib.rs"],
+    edition: "2021",
+    rustlibs: ["liblibc"],
+}
+
+rust_test_host {
+    name: "framefx_sounds_rs_test",
+    crate_name: "framefx_sounds",
+    srcs: ["sounds/rust/src/lib.rs"],
+    edition: "2021",
+    rustlibs: ["liblibc"],
+    test_suites: ["general-tests"],
+}
+
 rust_test_host {
     name: "kelir_rs_test",
     crate_name: "kelir",
@@ -177,10 +196,12 @@ cc_library_static {
     cflags: ["-DVK_USE_PLATFORM_ANDROID_KHR"],
     generated_headers: ["framefx_shader_sources"],
     static_libs: ["libframefx_control"],
+    whole_static_libs: ["libframefx_sounds_rs"],
     shared_libs: [
         "libandroid_runtime",
         "libbase",
         "libbinder",
+        "libcutils",
         "libgui",
         "liblog",
         "libnativedisplay",
@@ -211,6 +232,7 @@ cc_library_shared {
         "libandroid_runtime",
         "libbase",
         "libbinder",
+        "libcutils",
         "libgui",
         "liblog",
         "libnativedisplay",
